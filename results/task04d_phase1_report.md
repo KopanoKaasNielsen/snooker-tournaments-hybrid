@@ -152,3 +152,105 @@ Complete `git status --short` (13 paths, including preserved drafts):
 
 Ready for review of the non-operational Phase 1 foundation. **Not ready or authorised for financial activation.** The remaining policy, custody/backing, provider verification, additive schema, reconciliation and security decisions require separate approval.
 
+## Task 04D.1-CI-FIX — hosted CI corrective action (2026-11-30)
+
+### Historical failure and confirmed root cause
+
+Baseline: branch `feature/tournament-financial-custody`, commit `1fff5b1`, migration head `j20261120tv1`. The preceding Phase 1 results above are retained as actual local results, not rewritten as hosted success.
+
+GitHub Actions run [46378359355](https://github.com/KopanoKaasNielsen/snooker-tournaments-hybrid/actions/runs/46378359355) failed as follows:
+
+- Python 3.12.16: **1 failed, 347 passed in 68.69s**. `tests/test_custody_diagnostics.py::test_original_database_is_preserved_by_readonly_diagnostics` attempted `hashlib.sha256(source.read_bytes())` at line 311, where source was the ignored repository-root `snooker.db`. The exact failure was `FileNotFoundError: [Errno 2] No such file or directory: '/home/runner/work/snooker-tournaments-hybrid/snooker-tournaments-hybrid/snooker.db'`.
+- Python 3.11.18: the job was **cancelled during pytest**, after a failure marker at the same collected test position. Cancellation prevented its traceback and final summary. This is consistent with matrix fail-fast after the Python 3.12 failure; it must not be reported as a completed independent failed suite.
+- Frontend passed. Subsequent dedicated backend migration/ORM, Black and scanner steps were skipped. Earlier runtime dependency, disposable migrated-startup and API-contract checks did run and pass.
+
+Complete job logs were retrieved using GitHub CLI (`gh api .../actions/jobs/141711198659/logs` and `.../141711198838/logs`). The 75 committed Python source/test/migration/script files exactly matched the prior locally verified manifest. All 56 installed distribution versions recorded by the hosted logs matched the local verified environments. Hosted Ubuntu 26.04 and Python patch versions differed from WSL Ubuntu 24.04.3 / Python 3.11.15 and 3.12.3; the filesystem precondition, not dependency drift or interpreter version, explains the failure.
+
+The test I added incorrectly required untracked local data. `.gitignore` correctly excludes database files and was not changed. The prior local 348-test passes had the private database present, so they did not expose the portability defect. Investigation reproduced the unchanged test in an isolated committed-source export without `snooker.db`: Python 3.11.15 failed with the same FileNotFoundError in 3.94s, and Python 3.12.3 in 3.31s. The existing report-only working-tree modification merely removed a trailing blank line.
+
+### Correction and preservation assertions
+
+Only `tests/test_custody_diagnostics.py` and this report are changed. No production service, dependency/lockfile, workflow, ignore rule or migration was modified. No existing test was removed or skipped; total backend collection remains 348.
+
+The preserved test ID now uses a `preservation_database` fixture built on the existing v1/ops fixtures. Setup creates synthetic active users/sessions, BWP wallets, a tournament policy/pool/registration/fee obligation, two test-only financial operations/ledger receipts, fee provenance, a partial-refund **review** and a sponsorship **review**. These are isolated virtual fixture records; no real payment, refund or custody credit is performed and no original application rows are copied.
+
+All setup service transactions finish before evidence capture. Source pooled handles are disposed, then SQLite backup copies the prepared synthetic schema, committed rows and integrity triggers into another database under pytest tmp_path. Backup includes any committed WAL content; the isolated copy is normalised to DELETE journal mode with all setup handles closed before baseline evidence. Integrity and foreign-key checks must pass. Diagnostics connect to that exact copied database using SQLite URI `mode=ro`.
+
+The test retains and strengthens the preservation objectives:
+
+- Main-file SHA-256 before/after, plus presence/hash evidence for `-wal`, `-shm` and `-journal` sidecars. No sidecar may silently contain omitted changes.
+- Complete application-table snapshots before/after, including operations, ledger entries, audit, wallets, pools, registrations and review records.
+- SQL instrumentation permits only read statements and a deferred BEGIN: no DML, DDL, CTE writes, mutating PRAGMA, ATTACH or BEGIN IMMEDIATE. The connection is read-only independently of this instrumentation.
+- Explicit non-spendable pool state and zero cleared/spendable balances before/after; operation/ledger counts and all row values remain unchanged.
+- Real authenticated administrator diagnostics, representative observed debit/review amounts, no custody account ID and `financial_activation_enabled=false`.
+- Diagnostic connections are closed/disposed before final snapshot/file comparisons, making journal lifecycle and byte-level assertions deterministic.
+
+The original development `snooker.db` checksum is checked separately. It is never used as a unit-test fixture, exported, moved, renamed, replaced, migrated, stamped, seeded, uploaded or committed.
+
+### Clean-source export and verification environment
+
+A disposable canonical export and two independent backend source copies were created under `/tmp/snooker-04d-ci-fix-46378359355-4xljjsxa`. They contain the committed application/tests/configuration plus the approved corrected test. All 166 exported source/configuration files were fingerprinted. The exports contain no root `snooker.db`, SQLite application data, node_modules or manual environment. Historical tracked virtual-environment/secret/generated files (including `.env`, `venv`, coverage and old diagnostic outputs) were excluded rather than copied or inspected; repository versions were not modified.
+
+Previously verified external Python environments were reused only after their interpreter versions, all 56 distribution versions and pip dependency consistency were re-established. Each full backend run uses a separate source directory and pre-created RUNNER_TEMP, matching hosted isolation, with `CI=true`, `GITHUB_ACTIONS=true`, external interpreter PATH and this exact pytest command:
+
+```bash
+python -m pytest -q -W error --basetemp "$RUNNER_TEMP/pytest"
+```
+
+No test-selection or warning suppression flag is used in the full runs. Code in the exports is frozen during regression verification. Targeted checks explicitly select the corrected test; their counts are not described as a full-suite result.
+
+### Corrective verification results
+
+| Check | Actual result |
+|---|---|
+| Corrected targeted preservation test, Python 3.11 clean export | **1 passed**, 6.47s; strict warnings |
+| Corrected targeted preservation test, Python 3.12 clean export | **1 passed**, 6.05s; strict warnings |
+| Full clean-export Python 3.11 strict suite | Exit 0; **348 passed**, 0 failed/errors/skips/warnings; **1848.53s (30m48s)** |
+| Full clean-export Python 3.12 strict suite | Exit 0; **348 passed**, 0 failed/errors/skips/warnings; **1356.11s (22m36s)** |
+| Runtime dependency verification | Both reused external environments: all 56 distributions match verified pins; pip check passed. Separate runtime-only Python 3.12 passed too. |
+| API contract and migrated startup | Passed on Python 3.11, Python 3.12 and runtime-only Python 3.12 from the clean export; reviewed OpenAPI snapshot unchanged. |
+| Fresh migrations, ORM and SQLite integrity triggers | Passed on both versions: one head j20261120tv1, fresh upgrade, ORM consistency, empty downgrade/re-upgrade and all trigger-family checks. |
+| Black | Passed on both versions; 72 files unchanged. |
+| Bandit / pip-audit | Bandit 1.9.4 exit 0, no findings; pip-audit 2.10.1 exit 0, no known vulnerabilities in the resolved dependency graph. |
+| npm ci / frontend tests / typecheck / production build | All passed from clean export; 33 tests / 5 suites, 9.903s; 104-module build in 2.25s, dist/index.html and assets generated. |
+| npm audit | Exit 1 for 2 moderate Router package entries; 0 high/critical. No unrelated major upgrade performed. |
+| actionlint | actionlint 1.7.7 exit 0 on unchanged exported workflow. |
+| Original database checksum / export absence / source fingerprints | Passed: original checksum unchanged; neither backend export created a root database; all 166 frozen source/configuration hashes match in each export; corrected test matches repository. |
+| Git diff / final changed-file inventory | Passed: git diff --check exit 0; exactly the two authorised files modified; one final newline, no trailing blank line. |
+
+Initial targeted export attempts failed before fixture setup because my harness omitted the parent RUNNER_TEMP directory expected to exist on GitHub-hosted runners. After creating that temporary directory, both unchanged corrected tests passed. This was a harness setup error, not a test assertion failure or a reason to change application code. Sandbox npm ci later failed esbuild execution, and sandbox vulnerability scans failed DNS; authorised outside-sandbox retries were used. Final command results and remaining advisories are recorded above only after completion. Both completed corrective full suites passed; no interrupted run or setup-error attempt was treated as a pass.
+
+### Recommendation and activation restrictions
+
+The corrective change removes the production-file dependency without weakening the preservation assertions. After successful clean-export regressions it is suitable for review and separately authorised commit/push, followed by a new hosted CI run. The old failed hosted run is not replaced by local success and no new hosted pass is claimed. All existing financial activation restrictions and unresolved token, custody/backing, settlement, refund and payout policies remain unchanged.
+
+### Corrective final evidence, Git status and diff statistics
+
+Final corrective verification completed on 2026-11-30. Both full strict clean-export suites passed all **348 tests**, and all **33 frontend tests** passed. No suite was skipped, shortened or run with warning suppression. No correction-specific full regression run was interrupted.
+
+Original development database SHA-256 before and after:
+
+```text
+7de882a4d5bf8f194c5f31f4aabbaed1178879bc7798f58efb7b3ad8205b28fa
+```
+
+Each backend source export remains free of root `snooker.db` and local `.env`, and all **166** exported input file hashes remain unchanged. The corrected test is byte-identical in the repository and both tested exports. The exported app/services, migrations, dependencies, lockfile, CI workflow and ignore rules remain unchanged from the committed baseline. No original application data was exported.
+
+Corrected test SHA-256: `14dda5a5d66d371ba0fe79ff645fa18bf500b64407c7ac533e786ed4ded100fb`.
+
+Final branch/HEAD: `feature/tournament-financial-custody` / `1fff5b1`. Migration head remains `j20261120tv1`. Complete final Git status:
+
+```text
+ M results/task04d_phase1_report.md
+ M tests/test_custody_diagnostics.py
+```
+
+Final diff statistics:
+
+```text
+ results/task04d_phase1_report.md  | 102 +++++++++++++++++++++++++++++++++++
+ tests/test_custody_diagnostics.py | 110 +++++++++++++++++++++++++++++++++++---
+ 2 files changed, 206 insertions(+), 6 deletions(-)
+```
+
+The report ends with one newline and no trailing blank line. No commit, push or merge was performed; no new hosted CI pass is claimed. The fix is ready for review and separate approval to commit/push, after which hosted verification must be repeated. Financial activation remains unauthorised.

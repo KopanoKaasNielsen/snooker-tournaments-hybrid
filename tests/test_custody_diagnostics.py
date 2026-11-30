@@ -31,6 +31,7 @@ from app.services.tournament_custody import (
 from app.services.financial_wallets import FinancialError
 from app.services.financial_operations import OperationDenied
 from app.models import User, FinancialWallet, Player
+from app.database import make_engine
 from app.tournament_v1_schema import TRIGGERS as V1_TRIGGERS
 from app.tournament_financial_schema import TRIGGERS as REVIEW_TRIGGERS
 from app.financial_schema import TRIGGERS as WALLET_TRIGGERS
@@ -306,13 +307,110 @@ def test_unexpected_operation_with_review_identity_is_reported(v1):
     assert "UNEXPECTED_FINANCIAL_OPERATION" in codes(inspect(f, p))
 
 
-def test_original_database_is_preserved_by_readonly_diagnostics(v1):
-    source = Path(__file__).resolve().parents[1] / "snooker.db"
-    before = hashlib.sha256(source.read_bytes()).hexdigest()
+@pytest.fixture
+def preservation_database(v1, tmp_path):
+    """Fully prepared synthetic reference DB, never the ignored application database."""
     f = v1
-    p = create(f)
-    inspect(f, p)
-    assert hashlib.sha256(source.read_bytes()).hexdigest() == before
+    policy = create(f)
+    _, reference, _ = fee_reference(f, policy)
+    f.v1.request_refund_review(
+        f.owner.token, policy, reference, amount_minor=30, idempotency_key=key()
+    )
+    f.v1.review_sponsorship(
+        f.admin.token, policy, evidence_digest=EVIDENCE, idempotency_key=key()
+    )
+    # All service transactions committed. Close pooled handles before the backup.
+    f.engine.dispose()
+    source = Path(f.engine.url.database)
+    database = tmp_path / "custody-preservation.sqlite3"
+    assert source != database and database.is_relative_to(tmp_path)
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as source_db:
+        with closing(sqlite3.connect(database)) as prepared:
+            # SQLite backup includes committed WAL contents, schema and all triggers.
+            source_db.backup(prepared)
+            prepared.commit()
+            # No live reader exists on the copy. Normalise/checkpoint it before evidence.
+            assert prepared.execute("PRAGMA journal_mode=DELETE").fetchone() == (
+                "delete",
+            )
+            assert prepared.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+            assert prepared.execute("PRAGMA foreign_key_check").fetchall() == []
+    readonly_engine = make_engine(
+        f"sqlite:///file:{database.as_posix()}?mode=ro&uri=true"
+    )
+    try:
+        yield database, readonly_engine, f.admin.token, policy
+    finally:
+        readonly_engine.dispose()
+
+
+def preservation_files(database):
+    # Missing sidecars are evidence too; never ignore a WAL containing committed data.
+    paths = (database,) + tuple(
+        database.with_name(database.name + suffix)
+        for suffix in ("-wal", "-shm", "-journal")
+    )
+    return {
+        path.name: (
+            hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+        )
+        for path in paths
+    }
+
+
+def test_original_database_is_preserved_by_readonly_diagnostics(preservation_database):
+    database, readonly_engine, token, policy = preservation_database
+
+    def read_snapshot():
+        with closing(
+            sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+        ) as connection:
+            assert connection.execute("PRAGMA journal_mode").fetchone() == ("delete",)
+            assert connection.execute(
+                "SELECT state, cleared_minor, spendable_minor "
+                "FROM tournament_pool_accounts WHERE policy_id=?",
+                (policy,),
+            ).fetchall() == [("NON_SPENDABLE", 0, 0)]
+            return snapshot(connection)
+
+    before_rows = read_snapshot()
+    assert len(before_rows["financial_operations"]) == 2
+    assert len(before_rows["financial_ledger_entries"]) == 2
+    assert before_rows["financial_operation_audit"]
+    assert before_rows["tournament_v1_records"]
+    before_files = preservation_files(database)
+    assert before_files[database.name] is not None
+    assert all(
+        value is None for name, value in before_files.items() if name != database.name
+    )
+    statements = []
+
+    def prohibit_writes(connection, cursor, statement, parameters, context, many):
+        sql = statement.strip().lower()
+        statements.append(sql)
+        # No DML, DDL, CTE writes, write transaction, mutating PRAGMA or ATTACH.
+        assert (
+            sql == "begin"
+            or sql.startswith("select ")
+            or (sql.startswith("pragma ") and "=" not in sql)
+        ), sql
+
+    event.listen(readonly_engine, "before_cursor_execute", prohibit_writes)
+    try:
+        report = TournamentCustodyDiagnostics(readonly_engine).inspect(token, policy)
+    finally:
+        event.remove(readonly_engine, "before_cursor_execute", prohibit_writes)
+        # Hashes/snapshots are compared only after the diagnostic connection closes.
+        readonly_engine.dispose()
+    assert statements and "begin" in statements
+    assert any("tournament_v1_policies" in sql for sql in statements)
+    assert report.metadata_consistent, codes(report)
+    assert report.observed_posted_debits_minor == 100
+    assert report.refund_review_minor == 30
+    assert not report.financial_activation_enabled
+    assert report.custody_account_id is None
+    assert read_snapshot() == before_rows
+    assert preservation_files(database) == before_files
 
 
 def test_client_settlement_assertions_do_not_enable_financial_http_writes(v1):
