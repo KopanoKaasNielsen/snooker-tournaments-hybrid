@@ -280,3 +280,8 @@ See [the implementation report](results/tournament_financial_implementation_repo
 New internal tournaments may explicitly opt into immutable `BWP_TOURNAMENT_V1` BWP/thebe pricing. No existing tournament inherits it. The dedicated pool is non-spendable; paid confirmation, fee collection, sponsorship credits, refunds, tokens and payouts remain blocked. Only free entries, independently approved waivers, eligibility/results reviews and non-postable calculation scenarios are supported internally. All financial HTTP mutations stay disabled.
 
 See [approved policy and activation boundaries](docs/tournament-financial-policy.md), [architecture](docs/tournament-financial-architecture.md), and [remaining policy questions](docs/tournament-financial-policy-questions.md). Revision `j20261120tv1` is additive and refuses populated downgrade; run `python -m scripts.verify_migrations --existing-copy-from snooker.db` to verify fresh migrations and a **disposable read-only-source copy**, never to migrate the original database. The compatibility `entry_fee` field is not authoritative for V1: use the internal policy's explicit `price_minor`; no V1 HTTP API is enabled.
+
+
+### Tournament custody architecture (Task 04D Phase 1)
+
+The [custody design](docs/tournament-custody-architecture.md) and [settlement contract](docs/tournament-settlement-contract.md) add non-postable fee/refund/prize specifications and authenticated read-only diagnostics. No schema migration, custody account credit, reservation, token allocation, provider integration or financial HTTP activation is implemented. See the [activation checklist](docs/tournament-financial-activation-checklist.md) and [implementation report](results/task04d_phase1_report.md) for verification and outstanding approvals.

@@ -256,7 +256,10 @@ def test_auth_origin_and_custom_header_enforced(client):
     )
 
 
-def test_rate_limit_is_enforced_before_unbounded_password_work(client):
+def test_rate_limit_is_enforced_before_unbounded_password_work(client, monkeypatch):
+    # All eleven requests must exercise the same fixed bucket, regardless of wall time.
+    now = utc_now().replace(second=1, microsecond=0)
+    monkeypatch.setattr("app.security.utc_now", lambda: now)
     for _ in range(10):
         assert (
             client.post(
@@ -269,6 +272,15 @@ def test_rate_limit_is_enforced_before_unbounded_password_work(client):
             "/auth/login", json={"username": "unknown", "password": "bad"}
         ).status_code
         == 429
+    )
+
+    # The next bucket permits another attempt; no assertion above is relaxed.
+    now += timedelta(minutes=1)
+    assert (
+        client.post(
+            "/auth/login", json={"username": "unknown", "password": "bad"}
+        ).status_code
+        == 401
     )
 
 
